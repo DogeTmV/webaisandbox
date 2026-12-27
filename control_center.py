@@ -617,7 +617,7 @@ class GalaxyBackdrop(QWidget):
             pen = QPen()
             pen.setBrush(trail)
             pen.setWidthF(fs["width"])
-            pen.setCapStyle(Qt.PenStyle.RoundCap)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawLine(QPointF(hx, ty), QPointF(hx, hy))
 
