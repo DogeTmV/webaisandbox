@@ -1,0 +1,309 @@
+"""Local PC Worker — outbound poller (Layer 3), human gate (Layer 4c), Docker cage (Layer 5).
+
+Usage:
+    python worker/worker.py mint   # Mint Gen 1 key (10 -> 20 -> 30 -> 40 = 100 cap)
+    python worker/worker.py run    # Start outbound polling loop
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Optional
+
+import httpx
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from worker.policy import audit_with_ollama, check_hard_rules  # noqa: E402
+
+MAX_OUTPUT_BYTES = 24576
+
+
+def _load_dotenv(env_path: Path) -> None:
+    if not env_path.exists():
+        return
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+
+
+_load_dotenv(Path(__file__).resolve().parent / ".env")
+
+RELAY_URL = os.environ.get("RELAY_URL", "http://127.0.0.1:8000").rstrip("/")
+WALL_PASSWORD = os.environ.get("WALL_PASSWORD", "").strip()
+DEVICE_TOKEN = os.environ.get("DEVICE_TOKEN", "").strip()
+WORKSPACE_DIR = Path(os.environ.get("WORKSPACE_DIR", str(ROOT / "workspace"))).resolve()
+CONTAINER_RUNTIME = os.environ.get("CONTAINER_RUNTIME", "docker").strip()
+SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "web-ai-sandbox:latest").strip()
+CONTAINER_UID_GID = os.environ.get("CONTAINER_UID_GID", "1000:1000").strip()
+CONTAINER_TIMEOUT = int(os.environ.get("CONTAINER_TIMEOUT_SECONDS", "25"))
+POLL_INTERVAL = float(os.environ.get("POLL_INTERVAL_SECONDS", "2.0"))
+ENABLE_OLLAMA = os.environ.get("ENABLE_OLLAMA_AUDITOR", "true").lower() in ("1", "true", "yes")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").strip()
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:3b").strip()
+TRUST_AUDITOR_ALLOW = os.environ.get("TRUST_AUDITOR_ALLOW", "false").lower() in ("1", "true", "yes")
+
+
+def _headers() -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {WALL_PASSWORD}",
+        "X-Device-Token": DEVICE_TOKEN,
+    }
+
+
+def _truncate(text: str, max_bytes: int = MAX_OUTPUT_BYTES) -> str:
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= max_bytes:
+        return text
+    marker = f"\n[...truncated {len(raw) - max_bytes} bytes...]"
+    keep = max(0, max_bytes - len(marker.encode("utf-8")))
+    return raw[:keep].decode("utf-8", errors="ignore") + marker
+
+
+def _check_config() -> None:
+    if not WALL_PASSWORD or not DEVICE_TOKEN:
+        raise SystemExit("Missing WALL_PASSWORD or DEVICE_TOKEN in worker/.env. Run `python scripts/setup.py` first.")
+    if CONTAINER_UID_GID in ("0:0", "0", "root", "root:root"):
+        raise SystemExit("REFUSED: CONTAINER_UID_GID cannot be root (0:0).")
+    if not WORKSPACE_DIR.exists():
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _check_container_runtime() -> None:
+    try:
+        res = subprocess.run(
+            [CONTAINER_RUNTIME, "image", "inspect", SANDBOX_IMAGE],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            shell=False,
+        )
+    except FileNotFoundError:
+        raise SystemExit(f"Container runtime '{CONTAINER_RUNTIME}' not found. Install Docker Desktop (or Podman) first.")
+    if res.returncode != 0:
+        raise SystemExit(
+            f"Sandbox image '{SANDBOX_IMAGE}' not found. Build it first:\n"
+            "  Linux/macOS: bash sandbox/build_sandbox.sh\n"
+            "  Windows PS:  .\sandbox\build_sandbox.ps1"
+        )
+
+
+def _print_events(client: httpx.Client) -> None:
+    r = client.get(f"{RELAY_URL}/worker/session/events", headers=_headers(), timeout=10)
+    if r.status_code != 200:
+        return
+    for ev in r.json().get("events", []):
+        etype = ev.get("event_type")
+        payload = ev.get("payload", {})
+        if etype == "key_rotated":
+            print("\n" + "=" * 68)
+            print(f"[MIRROR] KEY ROTATED -> Gen {payload.get('generation')} (quota {payload.get('quota_limit')}, total used {payload.get('total_used')}/100)")
+            print(f"New active key: {payload.get('session_key')}")
+            print("(Old key is now retired; reusing it will kill the entire session.)")
+            print("=" * 68 + "\n")
+        elif etype == "security_alert":
+            print("\n" + "!" * 68)
+            print(f"[SECURITY ALERT] {payload.get('message')}")
+            print(f"Reused generation: {payload.get('reused_generation')}")
+            print("!" * 68 + "\n")
+        elif etype == "session_exhausted":
+            print("\n" + "-" * 68)
+            print(f"[SESSION COMPLETE] {payload.get('message')}")
+            print("Run `python worker/worker.py mint` to start a new session.")
+            print("-" * 68 + "\n")
+
+
+def _prompt_human_approval(command: str, risk_level: str, summary: str, reason: str) -> bool:
+    """Layer 4c: Local PC physical approval prompt — never rendered on the website."""
+    print("\n" + "=" * 68)
+    print(f"[APPROVAL REQUIRED] Risk: {risk_level.upper()}")
+    print(f"Summary : {summary}")
+    print(f"Auditor : {reason}")
+    print(f"Command : {command}")
+    print("=" * 68)
+    try:
+        answer = input("Run inside --network=none Docker sandbox? [y/N]: ").strip().lower()
+    except EOFError:
+        return False
+    return answer in ("y", "yes")
+
+
+def _run_in_sandbox(command: str) -> tuple[str, int, str, str]:
+    """Layer 5: Run inside locked-down container with ZERO host shell parsing (shell=False)."""
+    cname = f"wai-sbx-{uuid.uuid4().hex[:12]}"
+    docker_cmd = [
+        CONTAINER_RUNTIME, "run", "--rm",
+        "--name", cname,
+        "--network=none",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=128m",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=128",
+        "--memory=1g",
+        "--cpus=1",
+        "--user", CONTAINER_UID_GID,
+        "--env", "HOME=/tmp",
+        "--env", "PYTHONDONTWRITEBYTECODE=1",
+        "--mount", f"type=bind,source={str(WORKSPACE_DIR)},target=/workspace",
+        "--workdir", "/workspace",
+        SANDBOX_IMAGE,
+        "bash", "-c", command,
+    ]
+    try:
+        proc = subprocess.run(
+            docker_cmd,
+            capture_output=True,
+            text=True,
+            timeout=CONTAINER_TIMEOUT,
+            shell=False,
+        )
+        status = "completed" if proc.returncode == 0 else "failed"
+        return status, proc.returncode, _truncate(proc.stdout), _truncate(proc.stderr)
+    except subprocess.TimeoutExpired:
+        # Force-kill container so runaway loops cannot linger
+        subprocess.run([CONTAINER_RUNTIME, "rm", "-f", cname], capture_output=True, timeout=10, shell=False)
+        return "failed", 124, "", f"Sandbox command timed out after {CONTAINER_TIMEOUT}s and container was killed."
+    except Exception as exc:
+        return "failed", 1, "", f"Sandbox execution error: {type(exc).__name__}: {exc}"
+
+
+def _handle_command(client: httpx.Client, item: dict[str, Any]) -> None:
+    cmd_id = item["command_id"]
+    command = item["command"]
+    expires_at = float(item["expires_at"])
+
+    def post_result(status: str, exit_code: Optional[int], stdout: str, stderr: str, layer: str, reason: str) -> None:
+        client.post(
+            f"{RELAY_URL}/worker/commands/{cmd_id}/result",
+            headers=_headers(),
+            json={
+                "status": status,
+                "exit_code": exit_code,
+                "stdout": _truncate(stdout),
+                "stderr": _truncate(stderr),
+                "decision_layer": layer,
+                "decision_reason": reason[:500],
+            },
+            timeout=15,
+        )
+
+    # Local TTL check (even if relay lied!)
+    if time.time() >= expires_at:
+        print(f"[DROP] {cmd_id}: expired locally before execution.")
+        post_result("expired", None, "", "", "layer3_local_ttl", "Expired locally before execution.")
+        return
+
+    # Layer 4a: Deterministic hard rules
+    decision = check_hard_rules(command)
+    if decision.verdict == "BLOCK":
+        print(f"[BLOCK 4a] {cmd_id}: {decision.summary} | cmd={command}")
+        post_result("blocked", None, "", f"Blocked by Layer 4a: {decision.summary}", decision.layer, decision.reason)
+        return
+
+    # Layer 4b: Stateless local auditor (only for gray-area commands)
+    if decision.layer == "layer4a_escalate":
+        print(f"[AUDIT 4b] Inspecting {cmd_id} with stateless auditor ({OLLAMA_MODEL})...")
+        decision = audit_with_ollama(
+            command=command,
+            ollama_url=OLLAMA_URL,
+            model=OLLAMA_MODEL,
+            trust_auditor_allow=TRUST_AUDITOR_ALLOW,
+            enabled=ENABLE_OLLAMA,
+        )
+        if decision.verdict == "BLOCK":
+            print(f"[BLOCK 4b] {cmd_id}: {decision.summary} | cmd={command}")
+            post_result("blocked", None, "", f"Blocked by Layer 4b: {decision.summary}", decision.layer, decision.reason)
+            return
+
+    # Layer 4c: Local PC human gate
+    if decision.verdict == "ASK_HUMAN":
+        approved = _prompt_human_approval(command, decision.risk_level, decision.summary, decision.reason)
+        if not approved:
+            print(f"[DENIED 4c] {cmd_id}")
+            post_result("denied", None, "", "Denied by user at local PC confirmation prompt.", "layer4c_human", decision.summary)
+            return
+        exec_layer = "layer4c_approved+layer5_docker"
+    else:
+        print(f"[AUTO-ALLOW {decision.layer}] {cmd_id}: {command}")
+        exec_layer = f"{decision.layer}+layer5_docker"
+
+    # Re-check TTL after waiting on human prompt
+    if time.time() >= expires_at + 120:
+        print(f"[DROP] {cmd_id}: approval took >120s past expiry.")
+        post_result("expired", None, "", "", "layer4c_timeout", "Approval waited too long past expiry.")
+        return
+
+    status, code, out, err = _run_in_sandbox(command)
+    print(f"[DONE] {cmd_id}: status={status} exit={code}")
+    post_result(status, code, out, err, exec_layer, decision.summary)
+
+
+def cmd_mint() -> None:
+    _check_config()
+    with httpx.Client() as client:
+        r = client.post(f"{RELAY_URL}/worker/session/mint", headers=_headers(), timeout=15)
+        if r.status_code != 200:
+            raise SystemExit(f"Failed to mint session ({r.status_code}): {r.text}")
+        d = r.json()
+    print("\n" + "=" * 68)
+    print(f"NEW SESSION MINTED: {d['session_id']}")
+    print(f"Quota Schedule    : {d['quota_schedule']} (hard cap = {d['total_cap']} commands)")
+    print(f"Gen 1 Key (10 cmds): {d['session_key']}")
+    print("Keep this key out of public URLs. Paste ONLY the active session key.")
+    print("=" * 68 + "\n")
+
+
+def cmd_run() -> None:
+    _check_config()
+    _check_container_runtime()
+    print("=" * 68)
+    print("Web AI Sandbox Relay — PC Worker ONLINE (outbound polling only)")
+    print(f"Relay     : {RELAY_URL}")
+    print(f"Workspace : {WORKSPACE_DIR}")
+    print(f"Runtime   : {CONTAINER_RUNTIME} ({SANDBOX_IMAGE}, uid={CONTAINER_UID_GID}, --network=none)")
+    print(f"Auditor   : {'ON (' + OLLAMA_MODEL + ')' if ENABLE_OLLAMA else 'OFF (fail-closed -> manual approval)'}")
+    print("Press Ctrl+C to stop.")
+    print("=" * 68)
+
+    with httpx.Client() as client:
+        while True:
+            try:
+                _print_events(client)
+                r = client.get(f"{RELAY_URL}/worker/commands/next", headers=_headers(), timeout=15)
+                if r.status_code == 200:
+                    _handle_command(client, r.json())
+                    continue
+                if r.status_code == 204:
+                    time.sleep(POLL_INTERVAL)
+                    continue
+                print(f"[WARN] Unexpected relay status {r.status_code}: {r.text[:200]}")
+                time.sleep(POLL_INTERVAL * 2)
+            except KeyboardInterrupt:
+                print("\nWorker stopped cleanly.")
+                break
+            except Exception as exc:
+                print(f"[WARN] Poll error: {type(exc).__name__}: {exc}")
+                time.sleep(POLL_INTERVAL * 2)
+
+
+def main() -> None:
+    if len(sys.argv) != 2 or sys.argv[1] not in ("mint", "run"):
+        raise SystemExit("Usage: python worker/worker.py [mint|run]")
+    if sys.argv[1] == "mint":
+        cmd_mint()
+    else:
+        cmd_run()
+
+
+if __name__ == "__main__":
+    main()

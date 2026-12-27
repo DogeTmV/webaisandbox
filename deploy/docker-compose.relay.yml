@@ -1,0 +1,28 @@
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    container_name: web-ai-relay
+    env_file:
+      - ../relay/.env
+    environment:
+      RELAY_DB_PATH: /data/relay_state.db
+      COOKIE_SECURE: "true"
+      TRUST_PROXY: "true"
+    ports:
+      # Bind to localhost only — expose publicly ONLY via HTTPS reverse proxy or Cloudflare Tunnel!
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - relay_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  relay_data:

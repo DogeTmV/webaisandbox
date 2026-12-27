@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e0b42"/>
+      <stop offset="50%" stop-color="#0d0724"/>
+      <stop offset="100%" stop-color="#060312"/>
+    </linearGradient>
+    <radialGradient id="nebA" cx="32%" cy="34%" r="58%">
+      <stop offset="0%" stop-color="#a855f7" stop-opacity="0.72"/>
+      <stop offset="52%" stop-color="#6d28d9" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0d0724" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nebB" cx="74%" cy="70%" r="54%">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#6366f1" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#060312" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96"/>
+      <stop offset="22%" stop-color="#e9d5ff" stop-opacity="0.8"/>
+      <stop offset="55%" stop-color="#a855f7" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hexGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f3e8ff"/>
+      <stop offset="35%" stop-color="#c084fc"/>
+      <stop offset="70%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d8b4fe" stop-opacity="0.92"/>
+      <stop offset="50%" stop-color="#6366f1" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.8"/>
+    </linearGradient>
+    <linearGradient id="meteorGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="65%" stop-color="#c084fc" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="1"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="12" y="12" width="232" height="232" rx="54" ry="54"/>
+    </clipPath>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="54" ry="54" fill="url(#bgGrad)"/>
+  <g clip-path="url(#tileClip)">
+    <rect x="12" y="12" width="232" height="232" fill="url(#nebA)"/>
+    <rect x="12" y="12" width="232" height="232" fill="url(#nebB)"/>
+    <!-- Floating purple light circles -->
+    <circle cx="52" cy="184" r="14" fill="#a855f7" opacity="0.22"/>
+    <circle cx="52" cy="184" r="5.5" fill="#e9d5ff" opacity="0.62"/>
+    <circle cx="204" cy="68" r="12" fill="#8b5cf6" opacity="0.25"/>
+    <circle cx="204" cy="68" r="4.8" fill="#d8b4fe" opacity="0.65"/>
+    <circle cx="192" cy="196" r="9" fill="#c084fc" opacity="0.26"/>
+    <circle cx="192" cy="196" r="3.5" fill="#f5f3ff" opacity="0.72"/>
+    <circle cx="64" cy="62" r="7" fill="#a855f7" opacity="0.30"/>
+    <!-- Twinkling stars -->
+    <circle cx="42" cy="98" r="1.8" fill="#ffffff" opacity="0.82"/>
+    <circle cx="84" cy="38" r="2.2" fill="#e9d5ff" opacity="0.92"/>
+    <circle cx="156" cy="36" r="1.6" fill="#ffffff" opacity="0.75"/>
+    <circle cx="216" cy="118" r="1.9" fill="#bae6fd" opacity="0.88"/>
+    <circle cx="212" cy="160" r="1.5" fill="#ffffff" opacity="0.7"/>
+    <circle cx="92" cy="214" r="1.9" fill="#e9d5ff" opacity="0.82"/>
+    <circle cx="152" cy="216" r="1.5" fill="#ffffff" opacity="0.72"/>
+    <circle cx="38" cy="144" r="1.5" fill="#c084fc" opacity="0.78"/>
+    <!-- Shooting star -->
+    <line x1="204" y1="36" x2="150" y2="88" stroke="url(#meteorGrad)" stroke-width="3.6" stroke-linecap="round"/>
+    <circle cx="150" cy="88" r="3.4" fill="#ffffff"/>
+    <circle cx="150" cy="88" r="7.5" fill="#c084fc" opacity="0.35"/>
+    <!-- Cosmic portal glow & spiral arms -->
+    <circle cx="128" cy="128" r="66" fill="url(#coreGlow)"/>
+    <path d="M 128 70 A 58 58 0 0 1 184 128 A 36 36 0 0 1 128 162" fill="none" stroke="#c084fc" stroke-width="5" stroke-linecap="round" opacity="0.78"/>
+    <path d="M 128 186 A 58 58 0 0 1 72 128 A 36 36 0 0 1 128 94" fill="none" stroke="#38bdf8" stroke-width="4.2" stroke-linecap="round" opacity="0.74"/>
+    <path d="M 128 86 A 42 42 0 0 1 166 128" fill="none" stroke="#f3e8ff" stroke-width="2.6" stroke-linecap="round" opacity="0.68"/>
+    <path d="M 128 170 A 42 42 0 0 1 90 128" fill="none" stroke="#d8b4fe" stroke-width="2.6" stroke-linecap="round" opacity="0.68"/>
+    <!-- Hexagonal security shield gate -->
+    <polygon points="128,42 202,85 202,171 128,214 54,171 54,85"
+             fill="none" stroke="url(#hexGrad)" stroke-width="9" stroke-linejoin="round"/>
+    <polygon points="128,56 190,92 190,164 128,200 66,164 66,92"
+             fill="none" stroke="#a855f7" stroke-width="2.2" stroke-linejoin="round" opacity="0.58"/>
+    <!-- Four-point center star -->
+    <path d="M128 100 L135 121 L156 128 L135 135 L128 156 L121 135 L100 128 L121 121 Z"
+          fill="#ffffff" opacity="0.96"/>
+    <circle cx="128" cy="128" r="6" fill="#d8b4fe"/>
+  </g>
+  <rect x="12" y="12" width="232" height="232" rx="54" ry="54" fill="none" stroke="url(#rimGrad)" stroke-width="3.5"/>
+</svg>
